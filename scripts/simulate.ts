@@ -37,7 +37,7 @@ async function apiJson<T>(
   } = {},
 ): Promise<{ status: number; data: T }> {
   const headers: Record<string, string> = {
-    'content-type': 'application/json',
+    ...(options.body !== undefined ? { 'content-type': 'application/json' } : {}),
     ...(options.headers ?? {}),
   };
   if (options.token) {
@@ -153,7 +153,7 @@ async function run(): Promise<void> {
           type: 'payment.succeeded',
           data: { order_id: orderId, amount: total },
         });
-        await fetch(`${BASE_URL}/api/payments/webhook`, {
+        const webhookRes = await fetch(`${BASE_URL}/api/payments/webhook`, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
@@ -161,19 +161,31 @@ async function run(): Promise<void> {
           },
           body: webhookBody,
         });
+        if (!webhookRes.ok) {
+          console.error(`Webhook failed for ${orderId}: ${webhookRes.status} ${await webhookRes.text()}`);
+          return;
+        }
 
-        await apiJson(`/api/orders/${orderId}/status`, {
+        const acceptRes = await apiJson(`/api/orders/${orderId}/status`, {
           method: 'POST',
           token: restaurant.token,
           body: { status: 'ACCEPTED' },
         });
+        if (acceptRes.status !== 200) {
+          console.error(`ACCEPT failed for ${orderId}: ${acceptRes.status} ${JSON.stringify(acceptRes.data)}`);
+          return;
+        }
 
         readyAtByOrder.set(orderId, Date.now());
-        await apiJson(`/api/orders/${orderId}/status`, {
+        const readyRes = await apiJson(`/api/orders/${orderId}/status`, {
           method: 'POST',
           token: restaurant.token,
           body: { status: 'READY' },
         });
+        if (readyRes.status !== 200) {
+          console.error(`READY failed for ${orderId}: ${readyRes.status} ${JSON.stringify(readyRes.data)}`);
+          return;
+        }
       }),
     );
   }
@@ -203,7 +215,14 @@ async function run(): Promise<void> {
             `/api/riders/${rider.id}/offers/${offer.offer_id}/accept`,
             { method: 'POST', token: rider.token },
           );
-          if (acceptRes.status !== 200) continue;
+          if (acceptRes.status !== 200) {
+            if (acceptRes.status !== 409) {
+              console.error(
+                `ACCEPT offer failed for rider ${rider.id}, offer ${offer.offer_id}: ${acceptRes.status} ${JSON.stringify(acceptRes.data)}`,
+              );
+            }
+            continue;
+          }
 
           const assignedOrderIds = acceptRes.data.order_ids ?? [offer.order_id];
           const currentLoad = (riderLoad.get(rider.id) ?? 0) + assignedOrderIds.length;

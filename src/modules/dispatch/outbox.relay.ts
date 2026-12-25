@@ -34,7 +34,15 @@ export class OutboxRelay {
     this.stopped = false;
     this.scheduleNextPoll(0);
     this.reconcileTimer = setInterval(() => {
-      void this.reconcileReadyOrders().catch(() => {});
+      void this.reconcileReadyOrders().catch((err) => {
+        console.error(
+          JSON.stringify({
+            level: 'error',
+            msg: 'Outbox reconciler failed',
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      });
     }, this.reconcileIntervalMs);
     this.reconcileTimer.unref();
   }
@@ -60,7 +68,15 @@ export class OutboxRelay {
     if (this.stopped) return;
     this.timer = setTimeout(() => {
       void this.flushOnce()
-        .catch(() => {})
+        .catch((err) => {
+          console.error(
+            JSON.stringify({
+              level: 'error',
+              msg: 'Outbox flushOnce failed',
+              error: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        })
         .finally(() => this.scheduleNextPoll(this.pollIntervalMs));
     }, delayMs);
     this.timer.unref();

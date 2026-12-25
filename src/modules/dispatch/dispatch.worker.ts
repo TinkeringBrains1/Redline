@@ -45,9 +45,38 @@ export class DispatchWorker {
       },
     );
 
+    this.worker.on('failed', (job, err) => {
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          msg: 'Dispatch worker job failed',
+          jobId: job?.id,
+          jobName: job?.name,
+          error: err.message,
+        }),
+      );
+    });
+    this.worker.on('error', (err) => {
+      console.error(
+        JSON.stringify({
+          level: 'error',
+          msg: 'Dispatch worker error',
+          error: err.message,
+        }),
+      );
+    });
+
     // Periodic offline sweep every 10 seconds (60s silence -> offline)
     this.sweepTimer = setInterval(() => {
-      void this.handleOfflineSweep().catch(() => {});
+      void this.handleOfflineSweep().catch((err) => {
+        console.error(
+          JSON.stringify({
+            level: 'error',
+            msg: 'Offline sweep failed',
+            error: err instanceof Error ? err.message : String(err),
+          }),
+        );
+      });
     }, 10_000);
     this.sweepTimer.unref();
   }
