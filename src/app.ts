@@ -8,6 +8,11 @@ import { createPool, type DbPool } from './db/pool.js';
 import { createRedisClients, type RedisClients } from './db/redis.js';
 import { registerEvalRoutes } from './modules/actors/eval.routes.js';
 import { registerHealthRoutes } from './modules/ops/health.routes.js';
+import { registerOrderRoutes } from './modules/orders/order.routes.js';
+import { registerPaymentWebhookRoutes } from './modules/payments/webhook.routes.js';
+import { registerRiderRoutes } from './modules/riders/rider.routes.js';
+import { registerSupportRoutes } from './modules/support/support.routes.js';
+import { registerTrackingRoutes } from './modules/tracking/tracking.routes.js';
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -64,6 +69,17 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   // Phase 1 routes
   await registerHealthRoutes(app);
   await registerEvalRoutes(app);
+
+  // Phase 2 routes
+  await registerOrderRoutes(app);
+  await registerPaymentWebhookRoutes(app);
+
+  // Phase 3 routes
+  await registerRiderRoutes(app);
+
+  // Phase 4 routes
+  await registerTrackingRoutes(app);
+  await registerSupportRoutes(app);
 
   // Graceful cleanup of owned resources
   app.addHook('onClose', async () => {
