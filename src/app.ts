@@ -2,6 +2,7 @@ import cors from '@fastify/cors';
 import jwt from '@fastify/jwt';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { registerErrorHandlers } from './common/errors.js';
+import { registerRateLimiting } from './common/rateLimit.js';
 import { registerSwagger } from './common/swagger.js';
 import { getEnv, type AppEnv } from './config/env.js';
 import { createPool, type DbPool } from './db/pool.js';
@@ -64,6 +65,7 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<FastifyIn
   });
 
   registerErrorHandlers(app);
+  registerRateLimiting(app);
   await registerSwagger(app);
 
   // Phase 1 routes

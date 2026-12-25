@@ -4,6 +4,11 @@ import type { AppEnv } from '../../config/env.js';
 import { withTransaction, type DbPool } from '../../db/pool.js';
 import { REDIS_KEYS } from '../../common/geo.js';
 import {
+  computeSurgeMultiplier,
+  findBatchCompanion,
+  scoreRiderForSurge,
+} from './bonus.js';
+import {
   DISPATCH_QUEUE_NAME,
   toJobId,
   type DispatchOrderJobData,
@@ -69,8 +74,10 @@ export class DispatchWorker {
       rider_id: string | null;
       pickup_lat: number;
       pickup_lng: number;
+      dropoff_lat: number;
+      dropoff_lng: number;
     }>(
-      `SELECT id, status, rider_id, pickup_lat, pickup_lng
+      `SELECT id, status, rider_id, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng
        FROM orders WHERE id = $1`,
       [data.order_id],
     );
@@ -83,6 +90,30 @@ export class DispatchWorker {
       return { offered: false };
     }
 
+    // Bonus (feature-gated): surge-aware multiplier
+    let surgeMultiplier = 1.0;
+    if (this.env.ENABLE_SURGE) {
+      const surge = await computeSurgeMultiplier(this.db, this.redis, {
+        lat: order.pickup_lat,
+        lng: order.pickup_lng,
+      });
+      surgeMultiplier = surge.multiplier;
+      await this.db.query(
+        'UPDATE orders SET surge_multiplier = $2 WHERE id = $1',
+        [order.id, surgeMultiplier],
+      );
+    }
+
+    // Bonus (feature-gated): optional 2-order batching
+    let batchOrderIds: string[] = [order.id];
+    if (this.env.ENABLE_BATCHING) {
+      const companion = await findBatchCompanion(this.db, order);
+      if (companion) {
+        batchOrderIds = [order.id, companion.companion_id];
+      }
+    }
+    const neededCapacity = batchOrderIds.length;
+
     const excludedSet = new Set(data.excluded_rider_ids ?? []);
     const radiusSteps = Array.from(
       new Set([
@@ -93,7 +124,7 @@ export class DispatchWorker {
       ]),
     ).sort((a, b) => a - b);
 
-    let selected: { rider_id: string; distance_km: number } | null = null;
+    let selected: { rider_id: string; distance_km: number; score: number } | null = null;
 
     // Over-fetch & expand radius so stale GEO members never block discovery of a valid rider
     for (const radiusKm of radiusSteps) {
@@ -110,6 +141,8 @@ export class DispatchWorker {
         50,
         'WITHDIST',
       )) as Array<[string, string]>;
+
+      const validCandidates: Array<{ rider_id: string; distance_km: number; score: number }> = [];
 
       for (const [riderId, distStr] of candidates) {
         if (excludedSet.has(riderId)) continue;
@@ -135,16 +168,24 @@ export class DispatchWorker {
         );
         if (!riderCheck.rowCount || riderCheck.rowCount === 0) continue;
         const rider = riderCheck.rows[0];
-        if (!rider.is_online || rider.active_order_count >= rider.capacity) continue;
+        if (!rider.is_online || rider.active_order_count + neededCapacity > rider.capacity) continue;
 
-        selected = {
-          rider_id: riderId,
-          distance_km: Number.parseFloat(distStr),
-        };
-        break;
+        const distanceKm = Number.parseFloat(distStr);
+        const score = this.env.ENABLE_SURGE
+          ? scoreRiderForSurge(distanceKm, rider.active_order_count, rider.capacity, surgeMultiplier)
+          : distanceKm;
+
+        validCandidates.push({ rider_id: riderId, distance_km: distanceKm, score });
+
+        // Fast path when surge scoring is off: nearest valid candidate wins immediately
+        if (!this.env.ENABLE_SURGE) break;
       }
 
-      if (selected) break;
+      if (validCandidates.length > 0) {
+        validCandidates.sort((a, b) => a.score - b.score);
+        selected = validCandidates[0];
+        break;
+      }
     }
 
     if (!selected) {
@@ -202,9 +243,9 @@ export class DispatchWorker {
 
       const insertRes = await client.query<{ id: string }>(
         `INSERT INTO dispatch_offers (
-           order_id, rider_id, status, attempt_number, distance_km, expires_at
+           order_id, rider_id, status, attempt_number, distance_km, batch_order_ids, expires_at
          )
-         VALUES ($1, $2, 'PENDING', $3, $4, NOW() + make_interval(secs => $5))
+         VALUES ($1, $2, 'PENDING', $3, $4, $6::uuid[], NOW() + make_interval(secs => $5))
          RETURNING id`,
         [
           data.order_id,
@@ -212,6 +253,7 @@ export class DispatchWorker {
           data.attempt,
           selected.distance_km,
           this.env.OFFER_TIMEOUT_MS / 1000,
+          batchOrderIds.length > 1 ? batchOrderIds : null,
         ],
       );
       const offerId = insertRes.rows[0].id;
