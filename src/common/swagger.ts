@@ -7,7 +7,7 @@ export async function registerSwagger(app: FastifyInstance): Promise<void> {
     openapi: {
       openapi: '3.1.0',
       info: {
-        title: 'Tomato Live API',
+        title: 'Redline API',
         version: '2.0.0',
         description:
           'Order dispatch, payment-gated fulfilment, live SSE tracking, and Gemini-backed AI support backend.',
