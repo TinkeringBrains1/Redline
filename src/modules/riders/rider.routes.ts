@@ -175,7 +175,7 @@ export async function registerRiderRoutes(app: FastifyInstance): Promise<void> {
 
   // -------------------------------------------------------------------------
   // POST /api/riders/:id/offers/:offerId/accept — race-proof assignment
-  // Lock order: riders -> dispatch_offers -> orders (deadlock-free)
+  // Lock order: riders -> orders (sorted) -> dispatch_offers (deadlock-free)
   // -------------------------------------------------------------------------
   app.post(
     '/api/riders/:id/offers/:offerId/accept',
@@ -192,6 +192,32 @@ export async function registerRiderRoutes(app: FastifyInstance): Promise<void> {
       assertRiderOwnership(request.user.sub, request.user.role, riderId);
 
       const assignment = await withTransaction(app.db, async (client) => {
+        // 0. Peek target order ID(s) without locking so we acquire locks strictly:
+        //    riders -> orders (sorted) -> dispatch_offers
+        const peekOfferRes = await client.query<{
+          order_id: string;
+          rider_id: string;
+          batch_order_ids: string[] | null;
+        }>(
+          `SELECT order_id, rider_id, batch_order_ids
+           FROM dispatch_offers WHERE id = $1`,
+          [offerId],
+        );
+        if (!peekOfferRes.rowCount || peekOfferRes.rowCount === 0) {
+          throw new AppError(404, 'NOT_FOUND', `Offer ${offerId} not found`);
+        }
+        const peekOffer = peekOfferRes.rows[0];
+        if (peekOffer.rider_id !== riderId) {
+          throw new AppError(403, 'FORBIDDEN', 'Offer does not belong to this rider');
+        }
+
+        const targetOrderIds = (
+          peekOffer.batch_order_ids && peekOffer.batch_order_ids.length > 0
+            ? peekOffer.batch_order_ids
+            : [peekOffer.order_id]
+        ).slice().sort();
+        const addedLoad = targetOrderIds.length;
+
         // 1. Lock rider row first
         const riderRes = await client.query<{
           id: string;
@@ -210,7 +236,43 @@ export async function registerRiderRoutes(app: FastifyInstance): Promise<void> {
         }
         const rider = riderRes.rows[0];
 
-        // 2. Lock offer row
+        // 2. Lock target order(s) in sorted UUID order BEFORE locking dispatch_offers.
+        //    This serializes competing riders on the order row and eliminates offer-vs-order deadlocks.
+        const ordersRes = await client.query<{
+          id: string;
+          status: string;
+          rider_id: string | null;
+          pickup_lat: number;
+          pickup_lng: number;
+          dropoff_lat: number;
+          dropoff_lng: number;
+        }>(
+          `SELECT id, status, rider_id, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng
+           FROM orders
+           WHERE id = ANY($1::uuid[])
+           ORDER BY id ASC
+           FOR UPDATE`,
+          [targetOrderIds],
+        );
+
+        if (ordersRes.rows.length !== targetOrderIds.length) {
+          throw new AppError(404, 'NOT_FOUND', 'One or more target orders were not found');
+        }
+
+        for (const order of ordersRes.rows) {
+          if (order.rider_id !== null) {
+            throw new AppError(409, 'ORDER_ALREADY_ASSIGNED', `Order ${order.id} is already assigned`);
+          }
+          if (order.status !== 'READY') {
+            throw new AppError(
+              409,
+              'INVALID_STATE_TRANSITION',
+              `Order ${order.id} is not READY (status: ${order.status})`,
+            );
+          }
+        }
+
+        // 3. Now lock the offer row while holding the exclusive order lock
         const offerRes = await client.query<{
           id: string;
           order_id: string;
@@ -251,54 +313,12 @@ export async function registerRiderRoutes(app: FastifyInstance): Promise<void> {
           throw new AppError(409, 'RIDER_OFFLINE', 'Rider is currently offline');
         }
 
-        const targetOrderIds = (
-          offer.batch_order_ids && offer.batch_order_ids.length > 0
-            ? offer.batch_order_ids
-            : [offer.order_id]
-        ).slice().sort();
-        const addedLoad = targetOrderIds.length;
-
         if (rider.active_order_count + addedLoad > rider.capacity) {
           throw new AppError(409, 'RIDER_AT_CAPACITY', 'Rider does not have remaining capacity', {
             capacity: rider.capacity,
             active_order_count: rider.active_order_count,
             requested_load: addedLoad,
           });
-        }
-
-        // 3. Lock target order(s) in sorted UUID order
-        const ordersRes = await client.query<{
-          id: string;
-          status: string;
-          rider_id: string | null;
-          pickup_lat: number;
-          pickup_lng: number;
-          dropoff_lat: number;
-          dropoff_lng: number;
-        }>(
-          `SELECT id, status, rider_id, pickup_lat, pickup_lng, dropoff_lat, dropoff_lng
-           FROM orders
-           WHERE id = ANY($1::uuid[])
-           ORDER BY id ASC
-           FOR UPDATE`,
-          [targetOrderIds],
-        );
-
-        if (ordersRes.rows.length !== targetOrderIds.length) {
-          throw new AppError(404, 'NOT_FOUND', 'One or more target orders were not found');
-        }
-
-        for (const order of ordersRes.rows) {
-          if (order.rider_id !== null) {
-            throw new AppError(409, 'ORDER_ALREADY_ASSIGNED', `Order ${order.id} is already assigned`);
-          }
-          if (order.status !== 'READY') {
-            throw new AppError(
-              409,
-              'INVALID_STATE_TRANSITION',
-              `Order ${order.id} is not READY (status: ${order.status})`,
-            );
-          }
         }
 
         // 4. Atomic updates

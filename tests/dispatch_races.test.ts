@@ -233,6 +233,12 @@ describe('Phase 3 (G1): Dispatch Races, Capacity Invariants & Outbox Recovery', 
       )
     ).rows[0].id;
 
+    // Make the deadline due so this is a genuine accept-vs-timeout race.
+    await ctx.db.query(
+      `UPDATE dispatch_offers SET expires_at = NOW() WHERE id = $1`,
+      [offerId],
+    );
+
     const [acceptRes, timeoutRes] = await Promise.all([
       ctx.app.inject({
         method: 'POST',
@@ -245,6 +251,7 @@ describe('Phase 3 (G1): Dispatch Races, Capacity Invariants & Outbox Recovery', 
         attempt: 1,
         excluded_rider_ids: [rider.id],
         radius_km: 5,
+        expires_at: new Date().toISOString(),
       }),
     ]);
 
@@ -261,6 +268,49 @@ describe('Phase 3 (G1): Dispatch Races, Capacity Invariants & Outbox Recovery', 
       expect(acceptRes.statusCode).toBe(409);
       expect(timeoutRes.expired).toBe(true);
     }
+  });
+
+  it('never expires a pending offer before its durable deadline', async () => {
+    const actors = await spawnActors(ctx.app, {
+      riders: 1,
+      restaurants: 1,
+      customers: 1,
+      rider_capacity: 2,
+    });
+    const rider = actors.riders[0];
+    const restaurant = actors.restaurants[0];
+    const customer = actors.customers[0];
+
+    const orderId = await createReadyOrder(
+      ctx,
+      customer.token,
+      restaurant.id,
+      restaurant.token,
+      'deadline-guard',
+    );
+    const offerId = (
+      await ctx.db.query<{ id: string }>(
+        `INSERT INTO dispatch_offers (order_id, rider_id, status, attempt_number, expires_at)
+         VALUES ($1, $2, 'PENDING', 1, NOW() + INTERVAL '30 seconds') RETURNING id`,
+        [orderId, rider.id],
+      )
+    ).rows[0].id;
+
+    const timeout = await ctx.worker.handleOfferTimeout({
+      offer_id: offerId,
+      order_id: orderId,
+      attempt: 1,
+      excluded_rider_ids: [rider.id],
+      radius_km: 5,
+      expires_at: new Date(Date.now() + 30_000).toISOString(),
+    });
+    expect(timeout.expired).toBe(false);
+
+    const offer = await ctx.db.query<{ status: string }>(
+      'SELECT status FROM dispatch_offers WHERE id = $1',
+      [offerId],
+    );
+    expect(offer.rows[0].status).toBe('PENDING');
   });
 
   it('skips stale nearest GEO riders without heartbeat and selects a farther online rider', async () => {

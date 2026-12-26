@@ -44,7 +44,7 @@ npm run start:worker  # BullMQ dispatch worker + offline sweep
 
 | Variable | Default | Description |
 |---|---|---|
-| `DATABASE_URL` | `postgres://tomato:tomato@localhost:5432/tomato_live` | PostgreSQL connection URL |
+| `DATABASE_URL` | `postgres://tomato:tomato@localhost:5433/tomato_live` | PostgreSQL connection URL (Compose exposes PostgreSQL on host port 5433) |
 | `REDIS_URL` | `redis://localhost:6379` | Redis connection URL |
 | `JWT_SECRET` | dev secret (min 16 chars) | HS256 JWT signing secret |
 | `ENABLE_EVAL_HOOKS` | `true` | Mounts unauthenticated `POST /api/eval/actors` |

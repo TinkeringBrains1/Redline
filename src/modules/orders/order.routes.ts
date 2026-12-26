@@ -36,9 +36,14 @@ const createOrderSchema = z
     dropoff_lat: z.number().min(-90).max(90).optional(),
     dropoff_lng: z.number().min(-180).max(180).optional(),
   })
-  .refine((v) => v.total_cents !== undefined || v.total !== undefined || v.items.length > 0, {
-    message: 'Provide total_cents, total, or items with prices',
-  });
+  .refine(
+    (v) =>
+      v.total_cents !== undefined ||
+      v.total !== undefined ||
+      (v.items.length > 0 &&
+        v.items.every((item) => item.price_cents !== undefined || item.price !== undefined)),
+    { message: 'Provide total_cents, total, or items where every item has a price' },
+  );
 
 const statusTransitionSchema = z.object({
   status: z.enum(['ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED']),

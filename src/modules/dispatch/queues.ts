@@ -16,6 +16,8 @@ export interface OfferTimeoutJobData {
   attempt: number;
   excluded_rider_ids: string[];
   radius_km: number;
+  /** ISO-8601 deadline copied from dispatch_offers.expires_at. */
+  expires_at: string;
 }
 
 export interface OfflineSweepJobData {

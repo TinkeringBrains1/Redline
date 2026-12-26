@@ -121,12 +121,12 @@ export class OutboxRelay {
             });
           } else if (row.event_type === 'OFFER_TIMEOUT') {
             const payload = row.payload as unknown as OfferTimeoutJobData;
-            const delayMs = Math.max(
-              0,
-              typeof row.payload.delay_ms === 'number'
-                ? row.payload.delay_ms
-                : this.env.OFFER_TIMEOUT_MS,
-            );
+            const deadlineMs = Date.parse(payload.expires_at);
+            // A timeout must occur at the offer's durable DB deadline, even if
+            // the outbox relay was unavailable for part of the 30-second window.
+            const delayMs = Number.isFinite(deadlineMs)
+              ? Math.max(0, deadlineMs - Date.now())
+              : this.env.OFFER_TIMEOUT_MS;
             await this.queue.add('offer-timeout', payload, {
               jobId: toJobId(row.dedupe_key),
               delay: delayMs,
@@ -190,9 +190,11 @@ export class OutboxRelay {
     let emitted = 0;
     for (const row of res.rows) {
       const nextAttempt = Number(row.max_attempt) + 1;
-      if (nextAttempt > this.env.DISPATCH_MAX_ATTEMPTS) continue;
 
-      const dedupeKey = `dispatch:${row.id}:reconcile:${nextAttempt}`;
+      // Reconciliation is an ongoing recovery mechanism, not a fixed number
+      // of attempts. Include a time bucket so a previously published recovery
+      // event does not suppress future recovery after a worker outage.
+      const dedupeKey = `dispatch:${row.id}:reconcile:${nextAttempt}:${Math.floor(Date.now() / this.reconcileIntervalMs)}`;
       const inserted = await this.db.query(
         `INSERT INTO outbox_events (event_type, aggregate_id, payload, dedupe_key)
          VALUES ('DISPATCH_ORDER', $1, $2::jsonb, $3)

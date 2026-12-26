@@ -22,7 +22,7 @@ const envSchema = z.object({
   DATABASE_URL: z
     .string()
     .min(1)
-    .default('postgres://tomato:tomato@localhost:5432/tomato_live'),
+    .default('postgres://tomato:tomato@localhost:5433/tomato_live'),
   REDIS_URL: z.string().min(1).default('redis://localhost:6379'),
 
   JWT_SECRET: z
@@ -41,7 +41,6 @@ const envSchema = z.object({
   RIDER_HEARTBEAT_TTL_SECONDS: z.coerce.number().int().positive().default(60),
   DISPATCH_INITIAL_RADIUS_KM: z.coerce.number().positive().default(5),
   DISPATCH_MAX_RADIUS_KM: z.coerce.number().positive().default(15),
-  DISPATCH_MAX_ATTEMPTS: z.coerce.number().int().positive().default(10),
 
   // AI Support: Gemini API only
   GEMINI_API_KEY: z.string().optional().default(''),

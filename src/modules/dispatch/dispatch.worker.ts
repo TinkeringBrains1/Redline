@@ -218,23 +218,23 @@ export class DispatchWorker {
     }
 
     if (!selected) {
-      // No available rider right now; retry later if attempts remain
-      if (data.attempt < this.env.DISPATCH_MAX_ATTEMPTS) {
-        const retryKey = `dispatch:${data.order_id}:retry:${data.attempt + 1}`;
-        await this.queue.add(
-          'dispatch-order',
-          {
-            order_id: data.order_id,
-            attempt: data.attempt + 1,
-            excluded_rider_ids: [],
-            radius_km: this.env.DISPATCH_MAX_RADIUS_KM,
-          },
-          {
-            jobId: toJobId(retryKey),
-            delay: 3000,
-          },
-        );
-      }
+      // A READY order must not be stranded merely because no rider is online at
+      // this moment. Keep a durable delayed retry in BullMQ; the order/status
+      // checks at the start of this handler make stale retries harmless.
+      const retryKey = `dispatch:${data.order_id}:retry:${data.attempt + 1}`;
+      await this.queue.add(
+        'dispatch-order',
+        {
+          order_id: data.order_id,
+          attempt: data.attempt + 1,
+          excluded_rider_ids: [],
+          radius_km: this.env.DISPATCH_MAX_RADIUS_KM,
+        },
+        {
+          jobId: toJobId(retryKey),
+          delay: 3000,
+        },
+      );
       return { offered: false };
     }
 
@@ -270,12 +270,12 @@ export class DispatchWorker {
         return null;
       }
 
-      const insertRes = await client.query<{ id: string }>(
+      const insertRes = await client.query<{ id: string; expires_at: Date }>(
         `INSERT INTO dispatch_offers (
            order_id, rider_id, status, attempt_number, distance_km, batch_order_ids, expires_at
          )
          VALUES ($1, $2, 'PENDING', $3, $4, $6::uuid[], NOW() + make_interval(secs => $5))
-         RETURNING id`,
+          RETURNING id, expires_at`,
         [
           data.order_id,
           selected.rider_id,
@@ -285,7 +285,8 @@ export class DispatchWorker {
           batchOrderIds.length > 1 ? batchOrderIds : null,
         ],
       );
-      const offerId = insertRes.rows[0].id;
+      const offer = insertRes.rows[0];
+      const offerId = offer.id;
 
       await client.query(
         `INSERT INTO order_events (order_id, from_status, to_status, actor_id, actor_role, event_type, metadata)
@@ -315,7 +316,9 @@ export class DispatchWorker {
             attempt: data.attempt,
             excluded_rider_ids: [...excludedSet, selected.rider_id],
             radius_km: data.radius_km,
-            delay_ms: this.env.OFFER_TIMEOUT_MS,
+            // The relay may be delayed. Passing the persisted deadline, rather
+            // than another relative 30-second delay, preserves the offer SLA.
+            expires_at: offer.expires_at.toISOString(),
           }),
           timeoutDedupeKey,
         ],
@@ -344,7 +347,9 @@ export class DispatchWorker {
       const updateRes = await client.query<{ rider_id: string; attempt_number: number }>(
         `UPDATE dispatch_offers
          SET status = 'EXPIRED', responded_at = NOW()
-         WHERE id = $1 AND status = 'PENDING'
+       WHERE id = $1
+         AND status = 'PENDING'
+         AND expires_at <= NOW()
          RETURNING rider_id, attempt_number`,
         [data.offer_id],
       );
@@ -372,8 +377,7 @@ export class DispatchWorker {
       if (
         orderRes.rowCount &&
         orderRes.rows[0].status === 'READY' &&
-        orderRes.rows[0].rider_id === null &&
-        attempt_number < this.env.DISPATCH_MAX_ATTEMPTS
+        orderRes.rows[0].rider_id === null
       ) {
         const nextAttempt = attempt_number + 1;
         const excluded = Array.from(new Set([...(data.excluded_rider_ids ?? []), rider_id]));
