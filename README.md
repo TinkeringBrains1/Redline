@@ -1,4 +1,4 @@
-# Tomato Live — Order Dispatch & Live Tracking Backend
+# Redline API — Order Dispatch & Live Tracking Backend
 
 Backend service for high-frequency order dispatch, payment-gated fulfilment, real-time SSE tracking, and Gemini-grounded AI support. Designed for **50,000 orders/day** in a single city with strict database-level concurrency invariants.
 
