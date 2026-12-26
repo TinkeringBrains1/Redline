@@ -8,7 +8,7 @@ export type DbClient = pg.PoolClient;
 export function createPool(databaseUrl: string): DbPool {
   return new Pool({
     connectionString: databaseUrl,
-    max: 20,
+    max: 10,
     idleTimeoutMillis: 30_000,
     connectionTimeoutMillis: 5_000,
   });
